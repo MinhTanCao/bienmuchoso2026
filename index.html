@@ -62,7 +62,9 @@ details{margin-top:18px;color:var(--mut);font-size:14px}
   </div>
   <div class="bar">
     <label><input type="checkbox" id="forceOcr" checked> Luôn dùng OCR</label>
+    <label title="PDF xuất từ máy tính (có sẵn lớp chữ) đọc chính xác hơn OCR. Bỏ tick nếu muốn OCR cả những file này"><input type="checkbox" id="preferText" checked> Ưu tiên lớp chữ có sẵn trong PDF</label>
     <label title="Có mộc đỏ hoặc chữ ký (mực xanh, chữ ký số) thì là Bản gốc/Bản chính, không có thì là Bản sao"><input type="checkbox" id="autoGoc" checked> Tự nhận bản gốc/bản sao theo mộc đỏ, chữ ký</label>
+    <label><input type="checkbox" id="autoPg"> Tự tính Trang số</label>
     <label>Trang bắt đầu <input type="number" id="startPage" value="1" min="1"></label>
     <label>Tác giả <select id="authMode" title="Cách ghi cột Tác giả"><option value="gop">Cơ quan ban hành + chủ quản trực tiếp</option><option value="last">Chỉ cơ quan ban hành</option><option value="all">Tất cả dòng đầu trang</option></select></label>
     <label><input type="checkbox" id="autoSort"> Sắp xếp theo ngày văn bản</label>
@@ -149,12 +151,12 @@ async function pageToCanvas(page,sc,cropTop){
 async function extractItems(page,force){
   const vp=page.getViewport({scale:1});
   let items=[];
-  if(!force){
+  if(!force||$("preferText").checked){
     const tc=await page.getTextContent();
     items=tc.items.filter(i=>i.str.trim()).map(i=>({t:i.str.normalize("NFC"),x:i.transform[4],y:vp.height-i.transform[5],w:i.width,h:i.height||Math.abs(i.transform[3])||10}));
   }
   const chars=items.reduce((n,i)=>n+i.t.length,0);
-  if(force||chars<40){
+  if(chars<(force?150:40)){
     setStatus("Đang chuẩn bị OCR tiếng Việt… lần đầu có thể mất vài chục giây để tải dữ liệu.");
     const sc=4, cv=await pageToCanvas(page,sc,0.6);
     const w=await getOcr();
@@ -194,7 +196,7 @@ function toLines(items){
 }
 const ACR=["UBND","HĐND","LHPN","TW","TP","BCH","BTV","UBMTTQ","MTTQ","CHXHCN","VN","TNCS","HCM","TTCP","CP","BGDĐT","BCĐ","ĐCSVN","QĐ","TT","NĐ","VP","HĐ","TAND","VKSND","CA","BCA","BQP","TU","ĐU","CB","CBCC","VC","NLĐ","KH","SNV","SGDĐT","SYT","SKHĐT","STC","STNMT","THPT","THCS","TH","MN","UB"];
 const LOW=["VÀ","CỦA","THỊ","TẠI","VỀ","CHO","VỚI","TRONG","Ở","TỪ","ĐẾN","LÀ","CÁC","NHỮNG"];
-const LOW2=["VÀ","CỦA","THỊ","TẠI","VỀ","VỤ","PHƯỜNG","XÃ","HUYỆN","QUẬN","TỈNH","TRẤN","THÀNH","PHỐ","NHÂN","DÂN","BAN","DỤC","TẠO","ĐỘNG","BINH","TRA","VIÊN","NGHIỆP","THÔN","ẤP","KHU","PHỦ","PHÒNG","ĐỒNG"];
+const LOW2=["VÀ","CỦA","THỊ","TẠI","VỀ","VỤ","PHƯỜNG","XÃ","HUYỆN","QUẬN","TỈNH","TRẤN","THÀNH","PHỐ","NHÂN","DÂN","BAN","DỤC","TẠO","ĐỘNG","BINH","TRA","VIÊN","NGHIỆP","THÔN","ẤP","KHU","PHỦ","PHÒNG","ĐỒNG","CHỨC","HÀNH","ƯƠNG"];
 function nice(s){
   s=s.replace(/\s+/g," ").trim();
   if(s!==s.toUpperCase()) return s;
@@ -204,6 +206,7 @@ function nice(s){
     return w.charAt(0)+w.slice(1).toLowerCase();
   }).join(" ");
 }
+const upRatio=t=>{let n=0,u=0;for(const c of t){if(c.toLowerCase()!==c.toUpperCase()){n++;if(c===c.toUpperCase())u++}}return n?u/n:0};
 const fold=x=>x.normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[đĐ]/g,"D").toUpperCase().replace(/[^A-Z ]/g," ").replace(/\s+/g," ").trim();
 function lev(a,b){const m=a.length,n=b.length,d=[];for(let i=0;i<=m;i++){d[i]=[i];for(let j=1;j<=n;j++)d[i][j]=i?0:j}
   for(let i=1;i<=m;i++)for(let j=1;j<=n;j++)d[i][j]=Math.min(d[i-1][j]+1,d[i][j-1]+1,d[i-1][j-1]+(a[i-1]===b[j-1]?0:1));return d[m][n]}
@@ -212,7 +215,16 @@ const CONN=/(\bVÀ|\bCỦA|\bTHỊ|\bTẠI|\bVỀ|\bĐỂ|\bVỚI|,)$/i;
 const isUp=t=>t===t.toUpperCase()&&/[A-ZÀ-Ỹ]{2}/.test(t);
 const lowFirst=t=>t.charAt(0).toLowerCase()+t.slice(1);
 function colCut(lines,W){
-  for(let i=0;i<Math.min(lines.length,14);i++){const c=lines[i].it.find(x=>/^C[ỘO]NG(\s|$)/i.test(x.t.trim()));if(c) return c.x-3}
+  for(let i=0;i<Math.min(lines.length,14);i++){
+    const it=lines[i].it;
+    for(let k=0;k<it.length;k++){
+      const t=it[k].t.trim();
+      if(/^(ĐẢNG\s+)?C[ỘO]NG(\s|$)/i.test(t)){
+        const prev=k>0?it[k-1]:null;
+        return ((prev&&/^ĐẢNG$/i.test(prev.t.trim()))?prev.x:it[k].x)-3;
+      }
+    }
+  }
   return W*0.5;
 }
 // Các khối tên cơ quan ở góc trái trên cùng (trên dòng "Số:"), gộp dòng bị xuống hàng
@@ -220,7 +232,7 @@ function authorBlocks(lines,soIdx,cut){
   const raw=[];
   for(let i=0;i<soIdx;i++){
     const t=joinItems(lines[i].it.filter(x=>x.x<cut));
-    if(!t||/C[ỘO]NG H[ÒO]A|[ĐD][ộo]c l[ậa]p|^[-–—_.\s]+$/i.test(t)||/^(MẬT|TỐI MẬT|TUYỆT MẬT)$/i.test(t)||/^(SAO Y|SAO LỤC|TRÍCH SAO)/i.test(t)) continue;
+    if(!t||/C[ỘO]NG H[ÒO]A|[ĐD][ộo]c l[ậa]p|^[-–—_.*\s]+$/i.test(t)||/ĐẢNG C[ỘO]NG SẢN/i.test(t)||/^(MẬT|TỐI MẬT|TUYỆT MẬT)$/i.test(t)||/^(SAO Y|SAO LỤC|TRÍCH SAO)/i.test(t)) continue;
     raw.push(t);
   }
   const blocks=[];
@@ -234,7 +246,7 @@ function authorFrom(blocks,mode){
   const n=blocks.length,last=blocks[n-1];
   if(mode==="last") return nice(last);
   if(mode==="all") return nice(blocks.join(" "));
-  if(n>=2&&last.split(" ").length<=3) return nice(last)+" "+nice(blocks[n-2]);
+  if(n>=2&&last.split(" ").length<=3) return nice(last)+"\n"+nice(blocks[n-2]);
   return nice(last);
 }
 function compose(tp,tr){
@@ -251,14 +263,14 @@ function parse(d){
   const lines=toLines(d.items), full=lines.map(l=>l.text).join("\n");
   const out={so:"",ngay:"",tieude:"",tacgia:"",goc:"",sao:"",mat:"",blocks:[],tq:""};
   const head=lines.slice(0,22);
-  const soIdx=head.findIndex(l=>/S[ốoôóòỏ0]\s*[:;.]/i.test(l.text));
+  const soIdx=head.findIndex(l=>/S[ốoôóòỏ0]\s*[:;.]?\s*\d+\s*[\/\-]/i.test(l.text));
   const topAll=head.map(l=>l.text);
   // độ mật, bản sao
   const mt=topAll.find(t=>/^(TUYỆT MẬT|TỐI MẬT|MẬT)$/i.test(t.trim()));
   if(mt) out.mat=({"TUYỆT MẬT":"Tuyệt mật","TỐI MẬT":"Tối mật","MẬT":"Mật"})[mt.trim().toUpperCase()]||"";
   if(topAll.some(t=>/^(SAO Y|SAO LỤC|TRÍCH SAO)/i.test(t.trim()))){out.sao="x";out.goc=""}
   // số, ký hiệu
-  const SOR=/S[ốoôóòỏ0]\s*[:;.]?\s*(\d+(?:\s*\/\s*[\w.ĐđÀ-ỹ]+)+(?:\s*-\s*[\w.ĐđÀ-ỹ]+)*|\d+\s*-\s*[\w.ĐđÀ-ỹ]+)/i;
+  const SOR=/S[ốoôóòỏ0]\s*[:;.]?\s*(\d+(?:\s*[\/\-]\s*[\w.ĐđÀ-ỹ]+)+)/i;
   let m=(soIdx>=0?head[soIdx].text:full).match(SOR)||full.match(SOR);
   if(m) out.so=m[1].replace(/\s+/g,"");
   const cut=colCut(lines,d.W);
@@ -273,16 +285,23 @@ function parse(d){
       if(f.startsWith(o.f+" ")&&lines[i].it.length<=6){hit=o;rest=lines[i].text.split(" ").slice(o.n).join(" ");break}
       if(o.f.length>=8&&Math.abs(f.length-o.f.length)<=1&&lev(f,o.f)<=1){hit=o;break}
     }
-    if(hit){ti=i;tp=hit.k;restTxt=rest;break}
-    if(/^C[ăa]n c[ứu]/i.test(lines[i].text)) break;
+    if(hit&&upRatio(lines[i].text)>=0.7){ti=i;tp=hit.k;restTxt=rest;break}
+    if(/^(C[ăa]n c[ứu]|K[íi]nh g[ửu]i)/i.test(lines[i].text)) break;
   }
+  const spans=l=>{
+    const L=l.it.filter(x=>x.x<cut),R=l.it.filter(x=>x.x>=cut);
+    if(L.some(x=>x.x+(x.w||0)>cut+8)) return true;
+    if(!L.length||!R.length) return false;
+    const end=Math.max(...L.map(x=>x.x+(x.w||0))),h=Math.max(...l.it.map(x=>x.h||10));
+    return Math.min(...R.map(x=>x.x))-end<2.5*h;
+  };
   // công văn: không có tên loại, có "V/v ..." ở dưới số ký hiệu và "Kính gửi"
   let cv=false,vv="";
   if(ti<0){
     const leftTxt=l=>joinItems(l.it.filter(x=>x.x<cut));
     for(let j=Math.max(soIdx,0);j<Math.min(lines.length,Math.max(soIdx,0)+7);j++){
       const t=leftTxt(lines[j]);
-      if(lines[j].it.some(x=>x.x>=cut||x.x+(x.w||0)>cut+8)) continue; // dòng trải dài sang cột phải = trích yếu của văn bản có tên loại
+      if(spans(lines[j])) continue; // dòng trải liền sang cột phải = trích yếu của văn bản có tên loại
       if(/^(V\/v|V\/V|V\.v|Về việc)\b/i.test(t)){
         const parts=[t];
         for(let k=j+1;k<Math.min(lines.length,j+5);k++){
@@ -328,7 +347,7 @@ function parse(d){
     if(tr&&isUp(tr)) tr=tr.charAt(0)+tr.slice(1).toLowerCase();
     out.tieude=compose(tp,tr);
   } else if(cv){
-    out.tieude=vv?compose("CÔNG VĂN",vv):"";
+    out.tieude=vv.replace(/^(V\/V|v\/v|V\.v)\b/,"V/v");
   } else {
     for(let i=Math.max(soIdx,0)+1;i<Math.min(lines.length,Math.max(soIdx,0)+10);i++){
       const tx=lines[i].text.trim();
@@ -379,7 +398,9 @@ function findCluster(cls,W,H,target,minPx,minW,minH){
 async function analyzeSeal(pdf){
   const res={red:false,blue:false,sig:false};
   const n=pdf.numPages;
-  for(let p=Math.max(1,n-2);p<=n;p++){
+  const pg=new Set();
+  if(n<=10){for(let p=1;p<=n;p++)pg.add(p)}else{for(let p=1;p<=5;p++)pg.add(p);for(let p=n-2;p<=n;p++)pg.add(p)}
+  for(const p of pg){
     const page=await pdf.getPage(p);
     try{const an=await page.getAnnotations();if(an.some(a=>a.fieldType==="Sig"))res.sig=true}catch(e){}
     if(res.red&&res.blue) continue;
@@ -477,7 +498,7 @@ function render(){
       <td><textarea data-k="ghichu" rows="2"></textarea></td>
       <td class="act"><button title="Lên" data-a="up">↑</button> <button title="Xuống" data-a="dn">↓</button> <button title="Xem chữ đọc được" data-a="raw">Xem</button> <button title="Xóa dòng" data-a="del">✕</button></td>`;
     const set=(k,v)=>{tr.querySelector(`[data-k="${k}"]`).value=v||""};
-    set("so",r.so);set("ngay",r.ngay);set("tieude",r.tieude);set("tacgia",r.tacgia);set("goc",r.goc);set("sao",r.sao);set("mat",r.mat);set("pg",r.pgOverride||rg[i]);set("ghichu",r.ghichu);
+    set("so",r.so);set("ngay",r.ngay);set("tieude",r.tieude);set("tacgia",r.tacgia);set("goc",r.goc);set("sao",r.sao);set("mat",r.mat);set("pg",r.pgOverride||($("autoPg").checked?rg[i]:""));set("ghichu",r.ghichu);
     if(r.file) tr.title=r.file+(r.ocr?" (nhận dạng OCR)":"")+(r.tq?"\nThẩm quyền ban hành: "+r.tq:"")+(r.seal?"\nMộc đỏ: "+(r.seal.red?"có":"không")+"; chữ ký tươi: "+(r.seal.blue?"có":"không")+"; chữ ký số: "+(r.seal.sig?"có":"không"):"");
     ["so","ngay","tieude"].forEach(k=>{if(!r[k]) tr.querySelector(`[data-k="${k}"]`).parentElement.classList.add("miss")});
     b.appendChild(tr);
@@ -503,6 +524,7 @@ $("authMode").onchange=recomputeAuthors;
 $("renum").onclick=()=>{rows.forEach(r=>delete r.pgOverride);render()};
 $("addRow").onclick=()=>{rows.push({so:"",ngay:"",tieude:"",tacgia:"",goc:"",sao:"",mat:"",pages:1,ghichu:""});render()};
 $("clear").onclick=()=>{if(!rows.length&&!files.length||confirm("Xóa toàn bộ bảng và danh sách file?")){rows=[];files=[];renderFiles();render();setStatus("")}};
+$("autoPg").onchange=()=>render();
 $("startPage").onchange=()=>{rows.forEach(r=>delete r.pgOverride);render()};
 
 const drop=$("drop"),fi=$("file");
@@ -516,7 +538,7 @@ drop.addEventListener("drop",e=>handleFiles([...e.dataTransfer.files]));
 function matrix(){
   const rg=ranges();
   const head=["Stt","Số, ký hiệu văn bản","Ngày tháng văn bản","Tên loại và trích yếu","Tác giả","Bản gốc/Bản chính","Bản sao","Độ mật","Trang số","Ghi chú"];
-  return [head,head.map((_,i)=>i+1),...rows.map((r,i)=>[String(i+1).padStart(2,"0"),r.so,r.ngay,r.tieude,r.tacgia,r.goc,r.sao,r.mat,r.pgOverride||rg[i],r.ghichu==="OCR"?"":r.ghichu])];
+  return [head,head.map((_,i)=>i+1),...rows.map((r,i)=>[String(i+1).padStart(2,"0"),r.so,r.ngay,r.tieude,r.tacgia,r.goc,r.sao,r.mat,r.pgOverride||($("autoPg").checked?rg[i]:""),r.ghichu==="OCR"?"":r.ghichu])];
 }
 $("xlsx").onclick=()=>{
   if(!rows.length) return setStatus("Bảng đang trống.");
