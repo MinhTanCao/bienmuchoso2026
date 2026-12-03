@@ -125,10 +125,24 @@ async function getOcr(){
     try{ocrWorker=await tryMake({})}
     catch(e2){throw new Error("OCR không chạy được (có thể do khung xem trước chặn Web Worker hoặc mạng chặn tải dữ liệu tiếng Việt). Chi tiết: "+((e2&&e2.message)||e2))}
   }
-  try{await ocrWorker.setParameters({preserve_interword_spaces:"1",user_defined_dpi:"300"})}catch(e){}
+  try{await ocrWorker.setParameters({preserve_interword_spaces:"1",user_defined_dpi:"300",tessedit_char_blacklist:"|{}[]\\~^_`@#$%<>=*"})}catch(e){}
   return ocrWorker;
 }
 // Vẽ phần đầu trang 1 ở độ phân giải cao, chuyển xám + kéo giãn tương phản để OCR tiếng Việt chính xác hơn
+// Xóa các đường kẻ ngang dài (gạch chân dưới tên cơ quan, dòng ------) vì OCR đọc chúng thành chữ rác như "wv."
+function removeLongLines(gray,W,H,thr,minFrac){
+  const minLen=Math.floor(W*minFrac);
+  for(let y=0;y<H;y++){
+    const row=y*W;let x=0;
+    while(x<W){
+      if(gray[row+x]<thr){
+        let e=x;while(e<W&&gray[row+e]<thr)e++;
+        if(e-x>=minLen) for(let k=x;k<e;k++) gray[row+k]=255;
+        x=e;
+      } else x++;
+    }
+  }
+}
 async function pageToCanvas(page,sc,cropTop){
   const v=page.getViewport({scale:sc});
   const full=document.createElement("canvas");full.width=Math.floor(v.width);full.height=Math.floor(v.height);
@@ -145,6 +159,10 @@ async function pageToCanvas(page,sc,cropTop){
   if(hi-lo<40){lo=0;hi=255}
   const k=255/(hi-lo);
   for(let i=0;i<dt.length;i+=4){let g=(dt[i]-lo)*k;g=g<0?0:g>255?255:g;dt[i]=dt[i+1]=dt[i+2]=g}
+  const gray=new Uint8Array(cv.width*h);
+  for(let i=0,j=0;i<dt.length;i+=4,j++) gray[j]=dt[i];
+  removeLongLines(gray,cv.width,h,170,0.07);
+  for(let i=0,j=0;i<dt.length;i+=4,j++) dt[i]=dt[i+1]=dt[i+2]=gray[j];
   cx.putImageData(im,0,0);
   return cv;
 }
@@ -158,11 +176,11 @@ async function extractItems(page,force){
   const chars=items.reduce((n,i)=>n+i.t.length,0);
   if(chars<(force?150:40)){
     setStatus("Đang chuẩn bị OCR tiếng Việt… lần đầu có thể mất vài chục giây để tải dữ liệu.");
-    const sc=4, cv=await pageToCanvas(page,sc,0.6);
+    const sc=Math.min(6,Math.max(2,3300/vp.width)), cv=await pageToCanvas(page,sc,0.6);
     const w=await getOcr();
     const r=await w.recognize(cv);
     items=[];
-    (r.data.words||[]).forEach(x=>{if(x.text.trim())items.push({t:x.text.normalize("NFC"),x:x.bbox.x0/sc,y:(x.bbox.y0+x.bbox.y1)/2/sc,w:(x.bbox.x1-x.bbox.x0)/sc,h:(x.bbox.y1-x.bbox.y0)/sc})});
+    (r.data.words||[]).forEach(x=>{const tx=x.text.trim();if(!tx||!/[\p{L}\p{N}]/u.test(tx)&&!/^[-–—\/,.;:()]$/.test(tx)||(x.confidence<30&&tx.length<=3))return;items.push({t:x.text.normalize("NFC"),x:x.bbox.x0/sc,y:(x.bbox.y0+x.bbox.y1)/2/sc,w:(x.bbox.x1-x.bbox.x0)/sc,h:(x.bbox.y1-x.bbox.y0)/sc})});
     if(!items.length) (r.data.text||"").split("\n").forEach((ln,i)=>{if(ln.trim())items.push({t:ln.normalize("NFC"),x:0,y:i*14})});
     return {items,W:vp.width,ocr:true,conf:Math.round(r.data.confidence||0)};
   }
@@ -233,13 +251,23 @@ function authorBlocks(lines,soIdx,cut){
   for(let i=0;i<soIdx;i++){
     const t=joinItems(lines[i].it.filter(x=>x.x<cut));
     if(!t||/C[ỘO]NG H[ÒO]A|[ĐD][ộo]c l[ậa]p|^[-–—_.*\s]+$/i.test(t)||/ĐẢNG C[ỘO]NG SẢN/i.test(t)||/^(MẬT|TỐI MẬT|TUYỆT MẬT)$/i.test(t)||/^(SAO Y|SAO LỤC|TRÍCH SAO)/i.test(t)) continue;
-    raw.push(t);
+    const c=cleanName(t);if(c) raw.push(c);
   }
   const blocks=[];
   raw.forEach(t=>{const l=blocks[blocks.length-1];
     const unit=/^(PHƯỜNG|XÃ|HUYỆN|QUẬN|TỈNH|THÀNH PHỐ|THỊ TRẤN|THỊ XÃ|ĐẶC KHU)\b/i.test(t)&&/(NHÂN DÂN|ỦY BAN|HỘI ĐỒNG)$/i.test(l||"");
     if(l&&(CONN.test(l)||/^[a-zà-ỹ]/.test(t)||unit)) blocks[blocks.length-1]=l+" "+t; else blocks.push(t)});
   return blocks;
+}
+// Tên cơ quan trên đầu văn bản viết hoa toàn bộ; mảnh chữ thường ngắn lẫn vào (do OCR đọc đường gạch chân) là rác
+function cleanName(t){
+  const hasLower=x=>x!==x.toUpperCase();
+  let w=t.replace(/\s+/g," ").trim().split(" ").filter(x=>/[\p{L}\p{N}]/u.test(x)||/^[-–—\/,.()]$/.test(x));
+  const up=w.filter(x=>/\p{L}/u.test(x)&&!hasLower(x)).length;
+  if(w.length>=3&&up>=3&&up>=0.75*w.length){
+    w=w.filter(x=>!(hasLower(x)&&x.replace(/[^\p{L}]/gu,"").length<=3));
+  }
+  return w.join(" ").replace(/\s+([,.;:])/g,"$1").replace(/[\s.,;:\-–—]+$/,"").trim();
 }
 function authorFrom(blocks,mode){
   if(!blocks||!blocks.length) return "";
@@ -253,7 +281,7 @@ function compose(tp,tr){
   const base=cap(tp);
   if(!tr) return base;
   tr=tr.replace(/^V\/v\s*:?\s*/i,"Về việc ").replace(/\s+/g," ").trim();
-  return base+" "+tr;
+  return base+" "+tr.replace(/\s+([,.;:])/g,"$1");
 }
 // Chức vụ / tên cơ quan ghi ở dòng "THẨM QUYỀN BAN HÀNH" (in hoa), nằm ngay dưới trích yếu của quyết định, nghị quyết
 const TQ="BỘ TRƯỞNG|PHÓ THỦ TƯỚNG|THỦ TƯỚNG|CHỦ TỊCH|PHÓ CHỦ TỊCH|TỔNG GIÁM ĐỐC|PHÓ GIÁM ĐỐC|GIÁM ĐỐC|HIỆU TRƯỞNG|THỦ TRƯỞNG|TỔNG CỤC TRƯỞNG|CỤC TRƯỞNG|VỤ TRƯỞNG|CHÁNH VĂN PHÒNG|CHÁNH ÁN|VIỆN TRƯỞNG|TRƯỞNG BAN|TRƯỞNG PHÒNG|BÍ THƯ|TỔNG BÍ THƯ|CHỦ NHIỆM|CHỦ TỊCH NƯỚC|HỘI ĐỒNG|ỦY BAN|BAN THƯỜNG VỤ|BAN CHẤP HÀNH|ĐOÀN CHỦ TỊCH|BAN BÍ THƯ|BAN GIÁM ĐỐC|BAN GIÁM HIỆU";
